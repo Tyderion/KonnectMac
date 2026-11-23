@@ -499,37 +499,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 }
 
-// MARK: - Services (Right-Click > Services > Send Files / Send Text or Link)
+// MARK: - Services (Right-Click > Services > Send with KonnectMac)
 
 extension AppDelegate {
-    @objc func openFilesService(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
-        var fileURLs: [URL] = []
-        if let files = pboard.readObjects(forClasses: [NSURL.self]) as? [URL] {
-            fileURLs = files.filter { $0.isFileURL }
-        }
-
-        guard !fileURLs.isEmpty else {
-            error.pointee = "No files selected." as NSString
+    /// The single Services entry. Files win over text, because Finder also puts the file
+    /// names on the pasteboard as text; otherwise a lone http(s) URL is sent as a link
+    /// and anything else as text.
+    @objc func sendService(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let fileURLs = (pboard.readObjects(forClasses: [NSURL.self],
+                                           options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if !fileURLs.isEmpty {
+            guard let device = choosePairedDevice(sending: "\(fileURLs.count) file(s)", error: error),
+                  let share = sharePlugin(for: device) else { return }
+            for url in fileURLs {
+                share.sendFile(url: url)
+            }
+            KLog.log("[Service] Sent \(fileURLs.count) file(s) to \(device.name)")
             return
         }
 
-        guard let device = choosePairedDevice(sending: "\(fileURLs.count) file(s)", error: error),
-              let share = sharePlugin(for: device) else { return }
-        for url in fileURLs {
-            share.sendFile(url: url)
-        }
-        KLog.log("[Service] Sent \(fileURLs.count) file(s) to \(device.name)")
-    }
-
-    /// Services entry for selected text or a link (Right-Click > Services > Send Text or Link).
-    @objc func sendTextService(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
-        let link = (pboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first { !$0.isFileURL }
-        guard let text = link?.absoluteString ?? pboard.string(forType: .string),
+        guard let text = pboard.string(forType: .string),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            error.pointee = "No text or link selected." as NSString
+            error.pointee = "Nothing to send: select files, text or a link." as NSString
             return
         }
-
         guard let device = choosePairedDevice(sending: SharePlugin.isLink(text) ? "this link" : "this text", error: error),
               let share = sharePlugin(for: device) else { return }
         share.sendText(text)
