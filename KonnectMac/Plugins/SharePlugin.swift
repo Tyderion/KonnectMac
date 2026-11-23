@@ -161,6 +161,49 @@ class SharePlugin: PluginProtocol {
         case fatal(String)      // not worth retrying (e.g., file unreadable, identity missing)
     }
 
+    /// True when `text` is a single http(s) URL, which the phone opens in its browser.
+    static func isLink(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains(where: \.isWhitespace),
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              url.host != nil else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    /// Sends text, or a link when the text is a single http(s) URL, as a share request.
+    /// KDE Connect opens a shared `url` on the receiving device and hands `text` to it as text.
+    func sendText(_ text: String) {
+        let isLink = Self.isLink(text)
+        let label = isLink ? "Link" : "Text"
+        guard device.kdeConn != nil else {
+            KLog.log("[Share] No connection to send \(label.lowercased())")
+            showTextSendNotification(title: "\(label) Not Sent", body: "\(device.name) is not connected")
+            return
+        }
+        guard text.utf8.count <= 131072 else {
+            KLog.log("[Share] Text too large: \(text.utf8.count) bytes")
+            showTextSendNotification(title: "Text Not Sent", body: "Text exceeds 128 KB")
+            return
+        }
+
+        let body: [String: AnyCodable] = isLink
+            ? ["url": AnyCodable(text.trimmingCharacters(in: .whitespacesAndNewlines))]
+            : ["text": AnyCodable(text)]
+        device.send(NetworkPacket(type: "kdeconnect.share.request", body: body))
+        KLog.log("[Share] Sent \(label.lowercased()) to \(device.name) (\(text.utf8.count) bytes)")
+        showTextSendNotification(title: "\(label) Sent", body: "to \(device.name)")
+    }
+
+    private func showTextSendNotification(title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "text-\(UUID().uuidString)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
     func sendFile(url: URL) {
         // === Pre-validation (run once on MainActor — no retry helps these) ===
 
