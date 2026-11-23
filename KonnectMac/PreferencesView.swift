@@ -288,27 +288,29 @@ struct PluginsTab: View {
     @ObservedObject var manager = DeviceManager.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            let pairedDevices = manager.devices.values.filter { Config.shared.isPaired(deviceId: $0.id) }.sorted { $0.name < $1.name }
+        let pairedDevices = manager.devices.values.filter { Config.shared.isPaired(deviceId: $0.id) }.sorted { $0.name < $1.name }
 
-            if pairedDevices.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "puzzlepiece")
-                        .font(.title)
-                        .foregroundColor(.secondary)
-                    Text("Pair a device to configure plugins")
-                        .foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ForEach(Array(pairedDevices), id: \.id) { device in
-                    PluginListView(device: device)
-                }
+        if pairedDevices.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "puzzlepiece")
+                    .font(.title)
+                    .foregroundColor(.secondary)
+                Text("Pair a device to configure plugins")
+                    .foregroundColor(.secondary)
             }
-
-            Spacer()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding()
+        } else {
+            // Each device's list is ~7 rows; with two or more devices it outgrows the fixed window.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(pairedDevices), id: \.id) { device in
+                        PluginListView(device: device)
+                    }
+                }
+                .padding()
+            }
         }
-        .padding()
     }
 }
 
