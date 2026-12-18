@@ -61,6 +61,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // showing "KonnectMac wants to use keychain" prompts.
         SecKeychainSetUserInteractionAllowed(false)
 
+        // A dashed device ID breaks every file transfer to KDE Connect desktops (see
+        // Config.makeDeviceId). The new ID needs a new certificate, so devices pair again.
+        let identityReplaced = Config.shared.retireReplacedIdentity()
+        if identityReplaced {
+            _ = CertificateManager.shared.getOrCreateIdentity()
+        }
+
         // One-time-per-launch cleanup of any per-transfer keychains left behind by
         // crashes in previous sessions (orphaned files in NSTemporaryDirectory and
         // the corresponding entries in the global keychain search list). The cleanup
@@ -76,6 +83,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         if !needsOnboarding {
             setupMenuBar()
             startServices()
+            if identityReplaced {
+                let alert = NSAlert()
+                alert.messageText = "Pair your devices again"
+                alert.informativeText = "KonnectMac switched to a new device ID, because the old one stopped KDE Connect desktops from receiving files. Pair each device again, and remove the old \(Config.shared.deviceName) entry from it."
+                alert.runModal()
+            }
         } else {
             showOnboarding()
         }
