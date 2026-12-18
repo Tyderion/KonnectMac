@@ -11,6 +11,8 @@ class Config: ObservableObject {
     static let defaultPort: UInt16 = 1716
 
     nonisolated(unsafe) let deviceId: String
+    /// The old dashed ID this launch replaced, if any. See `retireReplacedIdentity()`.
+    let replacedDeviceId: String?
     @Published var deviceName: String
     @Published var deviceType: String = "laptop"
     @Published var tcpPort: UInt16
@@ -58,11 +60,16 @@ class Config: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
-        self.deviceId = defaults.string(forKey: "deviceId") ?? {
-            let id = UUID().uuidString
+        let storedId = defaults.string(forKey: "deviceId")
+        if let storedId, Config.isKdeSafeDeviceId(storedId) {
+            self.deviceId = storedId
+            self.replacedDeviceId = nil
+        } else {
+            let id = Config.makeDeviceId()
             defaults.set(id, forKey: "deviceId")
-            return id
-        }()
+            self.deviceId = id
+            self.replacedDeviceId = storedId
+        }
         self.deviceName = defaults.string(forKey: "deviceName") ?? Host.current().localizedName ?? "Mac"
         let rawPort = defaults.integer(forKey: "tcpPort")
         let parsedPort = UInt16(exactly: rawPort) ?? Config.defaultPort
@@ -79,6 +86,44 @@ class Config: ObservableObject {
         let defaults = UserDefaults.standard
         defaults.set(deviceName, forKey: "deviceName")
         defaults.set(Int(tcpPort), forKey: "tcpPort")
+    }
+
+    // MARK: - Device ID
+
+    // KDE Connect desktops rewrite every "-" in a peer's device ID to "_" (they use the ID in
+    // D-Bus paths; kdeconnect-kde core/networkpacket.cpp), then use that rewritten ID as the TLS
+    // peer name when they download a file from us. A dashed ID never matches our certificate's
+    // CN there, the payload socket aborts, and the desktop's "Receiving files" job hangs. The
+    // control link never shows it because the desktop is the TLS server on it. Use the ID shape
+    // KDE Connect itself generates: 32 lowercase hex characters.
+    nonisolated static func makeDeviceId() -> String {
+        UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    nonisolated static func isKdeSafeDeviceId(_ id: String) -> Bool {
+        id.range(of: "^[a-zA-Z0-9_]{32,38}$", options: .regularExpression) != nil
+    }
+
+    /// If this launch replaced a dashed device ID, moves the identity and the pairings made under
+    /// it aside: peers pinned the old certificate by the old ID, so both have to be redone.
+    /// Returns true when it did. Must run before anything loads the identity.
+    func retireReplacedIdentity() -> Bool {
+        guard let oldId = replacedDeviceId else { return false }
+        let appSupport = (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"))
+            .appendingPathComponent("KonnectMac")
+        for name in ["identity.p12", "PairedDevices"] {
+            let from = appSupport.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: from.path) else { continue }
+            let to = appSupport.appendingPathComponent("\(name).retired-\(oldId)")
+            do {
+                try FileManager.default.moveItem(at: from, to: to)
+            } catch {
+                KLog.log("[Config] Could not retire \(name): \(error)", level: .error)
+            }
+        }
+        KLog.log("[Config] Replaced device ID \(oldId) with \(deviceId); old identity and pairings retired")
+        return true
     }
 
     func isPaired(deviceId: String) -> Bool {
