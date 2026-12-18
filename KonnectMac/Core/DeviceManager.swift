@@ -755,12 +755,18 @@ class DeviceManager: ObservableObject {
                 return
             }
 
-            // Already paired — this is a re-confirmation (phone reconnected, sent pair=true again).
-            // Silently accept it. Don't show a pairing dialog.
+            // Already paired. Don't show a pairing dialog. Answer only a real request, which
+            // carries a timestamp (the peer forgot us and is asking again). A pair=true without
+            // one is the peer accepting our request: kdeconnect-kde drops the pairing whenever
+            // it gets pair=true while paired, so echoing an acceptance loops forever — the
+            // user accepts, the desktop unpairs and asks again.
             if Config.shared.isPaired(deviceId: deviceId) {
-                KLog.log("[Pairing] Already paired with \(device.name), confirming re-pair silently")
-                let response = NetworkPacket.pairPacket(pair: true)
-                conn.send(response)
+                if packet.body["timestamp"] != nil {
+                    KLog.log("[Pairing] Already paired with \(device.name), confirming its new request")
+                    conn.send(NetworkPacket.pairPacket(pair: true))
+                } else {
+                    KLog.log("[Pairing] Already paired with \(device.name), took pair=true as acceptance")
+                }
                 completePairing(device: device, conn: conn)
                 return
             }
