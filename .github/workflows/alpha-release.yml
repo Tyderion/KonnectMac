@@ -80,6 +80,13 @@ jobs:
           echo "$SIGNING_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
           security import "$RUNNER_TEMP/signing.p12" -k "$kc" -P "$SIGNING_P12_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" > /dev/null
+          # codesign only finds identities in keychains on the user search list, even with --keychain.
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          # Trust the self-signed certificate for code signing on this throwaway runner, so codesign
+          # treats it as a usable identity.
+          security find-certificate -c "KonnectMac Fork Code Signing" -p "$kc" > "$RUNNER_TEMP/signing.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$kc" "$RUNNER_TEMP/signing.pem"
+          security find-identity -v -p codesigning "$kc"
           # The certificate is self-signed, so it is never a "valid" identity: select it by hash.
           identity=$(security find-identity -p codesigning "$kc" | awk '/KonnectMac Fork Code Signing/ { print $2; exit }')
           if [ -z "$identity" ]; then
