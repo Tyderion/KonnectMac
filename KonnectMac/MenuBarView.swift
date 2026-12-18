@@ -146,6 +146,10 @@ private struct DeviceCard: View {
                     AppDelegate.instance?.sendFileFor(device: device)
                 }
                 .frame(maxWidth: .infinity)
+                ActionChip("Clipboard", icon: "doc.on.clipboard") {
+                    AppDelegate.instance?.sendClipboardFor(device: device)
+                }
+                .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 4)
@@ -169,15 +173,20 @@ private struct ActionChip: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            // Icon above the label: four chips share a 280pt popover, and side-by-side
+            // icon + label wrapped "Send File" and "Clipboard" mid-word.
+            VStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 10))
+                    .font(.system(size: 12))
                 Text(title)
-                    .font(.system(size: 11))
+                    .font(.system(size: 10))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
+            .frame(maxWidth: .infinity)
             .foregroundStyle(hovered ? .primary : .secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 6)
                     .fill(hovered ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.06))

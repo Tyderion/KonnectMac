@@ -512,59 +512,94 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 }
 
-// MARK: - Services (Right-Click > Services > Send to Phone)
+// MARK: - Services (Right-Click > Services > Send with KonnectMac)
 
 extension AppDelegate {
-    @objc func openFilesService(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
-        var fileURLs: [URL] = []
-        if let files = pboard.readObjects(forClasses: [NSURL.self]) as? [URL] {
-            fileURLs = files.filter { $0.isFileURL }
-        }
-
-        guard !fileURLs.isEmpty else {
-            error.pointee = "No files selected." as NSString
+    /// The single Services entry. Files win over text, because Finder also puts the file
+    /// names on the pasteboard as text; otherwise a lone http(s) URL is sent as a link
+    /// and anything else as text.
+    @objc func sendService(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let fileURLs = (pboard.readObjects(forClasses: [NSURL.self],
+                                           options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if !fileURLs.isEmpty {
+            guard let device = choosePairedDevice(sending: "\(fileURLs.count) file(s)", error: error),
+                  let share = sharePlugin(for: device) else { return }
+            for url in fileURLs {
+                share.sendFile(url: url)
+            }
+            KLog.log("[Service] Sent \(fileURLs.count) file(s) to \(device.name)")
             return
         }
 
+        guard let text = pboard.string(forType: .string),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            error.pointee = "Nothing to send: select files, text or a link." as NSString
+            return
+        }
+        guard let device = choosePairedDevice(sending: SharePlugin.isLink(text) ? "this link" : "this text", error: error),
+              let share = sharePlugin(for: device) else { return }
+        share.sendText(text)
+    }
+
+    /// Menu bar "Send Clipboard" action: sends the current clipboard text to one device,
+    /// independent of the automatic Clipboard Sync plugin.
+    func sendClipboardFor(device: Device) {
+        dismissPopover()
+        guard let text = NSPasteboard.general.string(forType: .string),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showAlert("Nothing to send", "The clipboard has no text.")
+            return
+        }
+        sharePlugin(for: device)?.sendText(text)
+    }
+
+    /// Connected paired devices. One device is picked directly; several show a picker.
+    /// Returns nil (and sets `error` for the Services caller) when nothing is paired or the user cancels.
+    private func choosePairedDevice(sending what: String, error: AutoreleasingUnsafeMutablePointer<NSString?>) -> Device? {
+        // `.paired` means paired AND connected: a dropped connection moves the device to `.disconnected`.
         let pairedDevices = DeviceManager.shared.devices.values
             .filter { $0.connectionState == .paired }
-            .sorted { ($0.kdeConn != nil ? 0 : 1) < ($1.kdeConn != nil ? 0 : 1) }
+            .sorted { $0.name < $1.name }
 
         guard !pairedDevices.isEmpty else {
             error.pointee = "No paired devices. Open KonnectMac to pair a device." as NSString
-            return
+            return nil
         }
+        if pairedDevices.count == 1 { return pairedDevices[0] }
 
-        if pairedDevices.count == 1 {
-            let device = pairedDevices[0]
-            for url in fileURLs {
-                (device.plugins["share"] as? SharePlugin)?.sendFile(url: url)
-            }
-            KLog.log("[Service] Sent \(fileURLs.count) file(s) to \(device.name)")
-        } else {
-            // Multiple paired devices — show picker
-            let alert = NSAlert()
-            alert.messageText = "Send to Device"
-            alert.informativeText = "Choose which device to send \(fileURLs.count) file(s) to:"
-            alert.alertStyle = .informational
+        let alert = NSAlert()
+        alert.messageText = "Send to Device"
+        alert.informativeText = "Choose which device to send \(what) to:"
+        alert.alertStyle = .informational
 
-            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-            popup.addItems(withTitles: pairedDevices.map { $0.name })
-            alert.accessoryView = popup
-            alert.addButton(withTitle: "Send")
-            alert.addButton(withTitle: "Cancel")
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        popup.addItems(withTitles: pairedDevices.map { $0.name })
+        alert.accessoryView = popup
+        alert.addButton(withTitle: "Send")
+        alert.addButton(withTitle: "Cancel")
 
-            NSApp.activate()
-            if alert.runModal() == .alertFirstButtonReturn {
-                let idx = popup.indexOfSelectedItem
-                guard idx >= 0, idx < pairedDevices.count else { return }
-                let device = pairedDevices[idx]
-                for url in fileURLs {
-                    (device.plugins["share"] as? SharePlugin)?.sendFile(url: url)
-                }
-                KLog.log("[Service] Sent \(fileURLs.count) file(s) to \(device.name) via picker")
-            }
-        }
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let idx = popup.indexOfSelectedItem
+        guard idx >= 0, idx < pairedDevices.count else { return nil }
+        return pairedDevices[idx]
+    }
+
+    /// The device's share plugin, or an alert explaining that File Transfer is turned off for it.
+    private func sharePlugin(for device: Device) -> SharePlugin? {
+        if let share = device.plugins["share"] as? SharePlugin { return share }
+        showAlert("Can't send to \(device.name)",
+                  "Turn on File Transfer for \(device.name) in KonnectMac Settings → Plugins.")
+        return nil
+    }
+
+    private func showAlert(_ title: String, _ message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        NSApp.activate()
+        alert.runModal()
     }
 }
 

@@ -37,17 +37,21 @@
             <key>NSMenuItem</key>
             <dict>
                 <key>default</key>
-                <string>Send to Phone via KonnectMac</string>
+                <string>Send with KonnectMac</string>
             </dict>
             <key>NSMessage</key>
-            <string>openFilesService</string>
+            <string>sendService</string>
             <key>NSSendTypes</key>
             <array>
                 <string>public.file-url</string>
                 <string>NSFilenamesPboardType</string>
+                <string>public.utf8-plain-text</string>
+                <string>NSStringPboardType</string>
             </array>
             <key>NSReturnTypes</key>
             <array/>
+            <key>NSRequiredContext</key>
+            <dict/>
         </dict>
     </array>
 </dict>
