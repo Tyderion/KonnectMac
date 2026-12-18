@@ -32,7 +32,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Intel image on purpose: GitHub's hosted macOS arm64 pool is capacity-constrained, and a
+    # queued arm64 job was cancelled unstarted after 15 minutes. The build is universal, so the
+    # app still runs natively on Apple silicon.
+    runs-on: macos-26-intel
     env:
       SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
       SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
@@ -55,7 +58,9 @@ jobs:
       - name: Build
         run: |
           xcodebuild -project KonnectMac.xcodeproj -scheme KonnectMac -configuration Release \
-            -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build
+            -derivedDataPath build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build
+          lipo -archs build/Build/Products/Release/KonnectMac.app/Contents/MacOS/KonnectMac
           mkdir -p dist
           ditto build/Build/Products/Release/KonnectMac.app dist/KonnectMac.app
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.version.outputs.bundle }}" \
