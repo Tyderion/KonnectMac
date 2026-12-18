@@ -1,0 +1,139 @@
+# Builds KonnectMac on every push to alpha and publishes it as a GitHub release, signed with
+# the fork's self-signed code-signing certificate. A fixed certificate keeps the app's
+# designated requirement stable across builds, so macOS keeps its Local Network permission
+# and keychain access after an update (ad-hoc signing changes identity on every build).
+#
+# Pull requests into alpha run the same build and upload the result as a workflow artifact,
+# without releasing.
+#
+# Release format is fixed by the konnectmac cask in Tyderion/homebrew-tap: tag
+# v<CFBundleShortVersionString>-tyderion.<run number>, asset KonnectMac.zip with KonnectMac.app
+# at the top level.
+#
+# Secrets:
+#   SIGNING_P12_BASE64    base64 of the PKCS#12 holding the certificate and its private key
+#   SIGNING_P12_PASSWORD  its password
+
+name: Alpha release
+
+on:
+  push:
+    branches: [alpha]
+  pull_request:
+    branches: [alpha]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    # Intel image on purpose: GitHub's hosted macOS arm64 pool is capacity-constrained, and a
+    # queued arm64 job was cancelled unstarted after 15 minutes. The build is universal, so the
+    # app still runs natively on Apple silicon.
+    runs-on: macos-26-intel
+    env:
+      SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
+      SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        run: |
+          xcodebuild -version
+          short=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' KonnectMac/Info.plist)
+          build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' KonnectMac/Info.plist)
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+          # Rising bundle version, so the .pkg's version check never refuses a newer build.
+          echo "bundle=$build.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$short-tyderion.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: |
+          xcodebuild -project KonnectMac.xcodeproj -scheme KonnectMac -configuration Release \
+            -derivedDataPath build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build
+          lipo -archs build/Build/Products/Release/KonnectMac.app/Contents/MacOS/KonnectMac
+          mkdir -p dist
+          ditto build/Build/Products/Release/KonnectMac.app dist/KonnectMac.app
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.version.outputs.bundle }}" \
+            dist/KonnectMac.app/Contents/Info.plist
+
+      - name: Sign
+        run: |
+          if [ -z "$SIGNING_P12_BASE64" ] || [ -z "$SIGNING_P12_PASSWORD" ]; then
+            echo "::error::SIGNING_P12_BASE64 and SIGNING_P12_PASSWORD secrets are required"
+            exit 1
+          fi
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kcpw=$(openssl rand -hex 16)
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          echo "$SIGNING_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$kc" -P "$SIGNING_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" > /dev/null
+          # codesign only finds identities in keychains on the user search list, even with --keychain.
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          # Trust the self-signed certificate for code signing on this throwaway runner, so codesign
+          # treats it as a usable identity.
+          security find-certificate -c "KonnectMac Fork Code Signing" -p "$kc" > "$RUNNER_TEMP/signing.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$kc" "$RUNNER_TEMP/signing.pem"
+          security find-identity -v -p codesigning "$kc"
+          # The certificate is self-signed, so it is never a "valid" identity: select it by hash.
+          identity=$(security find-identity -p codesigning "$kc" | awk '/KonnectMac Fork Code Signing/ { print $2; exit }')
+          if [ -z "$identity" ]; then
+            echo "::error::No 'KonnectMac Fork Code Signing' identity in the imported certificate"
+            exit 1
+          fi
+          codesign --force --sign "$identity" --keychain "$kc" \
+            --entitlements KonnectMac/KonnectMac.entitlements --timestamp=none dist/KonnectMac.app
+          codesign --verify --strict --verbose=2 dist/KonnectMac.app
+          codesign --display --requirements - dist/KonnectMac.app
+          security delete-keychain "$kc"
+
+      - name: Package
+        run: |
+          ditto -c -k --keepParent dist/KonnectMac.app dist/KonnectMac.zip
+          mkdir -p pkgroot/Applications
+          ditto dist/KonnectMac.app pkgroot/Applications/KonnectMac.app
+          pkgbuild --root pkgroot --component-plist Installer/component.plist --scripts Installer/scripts \
+            --identifier com.konnectmac.app --version "${{ steps.version.outputs.bundle }}" \
+            --install-location / dist/KonnectMac-component.pkg
+          productbuild --distribution Installer/distribution.xml --package-path dist dist/KonnectMac.pkg
+          (cd dist && shasum -a 256 KonnectMac.zip KonnectMac.pkg > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KonnectMac-${{ steps.version.outputs.tag }}
+          path: |
+            dist/KonnectMac.zip
+            dist/KonnectMac.pkg
+            dist/SHA256SUMS.txt
+
+      - name: Release
+        if: github.event_name != 'pull_request' && github.repository == 'Tyderion/KonnectMac'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          {
+            echo "Alpha build of \`$(git rev-parse --short HEAD)\` on \`alpha\`."
+            echo
+            echo "Signed with the fork's self-signed certificate, not notarized: macOS blocks the first open."
+            echo "Homebrew strips the quarantine flag; otherwise run \`xattr -dr com.apple.quarantine /Applications/KonnectMac.app\`."
+            echo
+            echo "### Recent commits"
+            git log --format='- %h %s' -15
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "KonnectMac ${{ steps.version.outputs.short }} (tyderion build ${{ github.run_number }})" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            dist/KonnectMac.zip dist/KonnectMac.pkg dist/SHA256SUMS.txt
